@@ -2,6 +2,8 @@ package dev.geduu.towntrade;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import dev.geduu.towntrade.api.AccountService;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 
@@ -66,6 +68,21 @@ final class InventoryPlan {
 
     static InventoryPlan replace(Inventory inventory, int index, ItemStack before, ItemStack after) {
         return new InventoryPlan(inventory, List.of(new Slot(index, before.copy(), after.copy())));
+    }
+
+    static InventoryPlan checked(Inventory inventory, List<AccountService.SlotChange> changes) {
+        var slots = new ArrayList<Slot>();
+        var seen = new HashSet<Integer>();
+        for (var change : changes) {
+            int index = change.slot();
+            if (index < 0 || index >= MAIN_SLOTS || !seen.add(index)
+                    || !ItemStack.matches(change.before(), inventory.getItem(index))
+                    || change.after().getCount() > change.after().getMaxStackSize()) {
+                return null;
+            }
+            slots.add(new Slot(index, change.before().copy(), change.after().copy()));
+        }
+        return new InventoryPlan(inventory, slots);
     }
 
     boolean stillMatches() {

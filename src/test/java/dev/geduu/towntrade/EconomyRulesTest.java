@@ -252,6 +252,20 @@ public final class EconomyRulesTest {
                 require(persisted.balances.get("player") == 0 && persisted.permits.get("player").equals(permit),
                         "permit and balance persist in the same commit");
                 require(!persisted.orders.containsKey(closed.id()), "deleted order stays deleted on reload");
+                long old = time - 91 * 24 * 60 * TradeRules.MINUTE;
+                var charge = new TradeStore.Pending("print-job", TradeStore.SERVICE_ACTION + "4",
+                        new TradeStore.Change("printer", 96L, null, null, null, null, null));
+                store.prepare(charge);
+                var recoveredCharge = store.recoverAndLoad((owner, id) -> id.equals(charge.id()), old);
+                require(recoveredCharge.balances.get("printer") == 96, "saved service exchange is recovered");
+                store.prune(time);
+                var receipt = store.serviceReceipt(charge.id());
+                require(receipt != null && receipt.player().equals("printer") && receipt.action().equals(charge.action()),
+                        "service receipts survive ordinary history expiry");
+                store.commit(new TradeStore.Pending(charge.id(), charge.action(),
+                        new TradeStore.Change("printer", 92L, null, null, null, null, null)), time);
+                var serviceState = store.recoverAndLoad((owner, id) -> false, time);
+                require(serviceState.balances.get("printer") == 96, "a service receipt prevents duplicate debit");
             }
         } finally {
             try (var paths = Files.walk(directory)) {

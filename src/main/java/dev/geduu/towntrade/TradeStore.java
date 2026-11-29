@@ -24,7 +24,10 @@ final class TradeStore implements AutoCloseable {
         }
     }
 
+    static final String SERVICE_ACTION = "service_exchange:";
+
     record Pending(String id, String action, Change change) {}
+    record ServiceReceipt(String player, String action) {}
 
     static final class State {
         final Map<String, Long> balances = new HashMap<>();
@@ -166,6 +169,18 @@ final class TradeStore implements AutoCloseable {
         }
     }
 
+    ServiceReceipt serviceReceipt(String id) throws SQLException {
+        try (var select = db.prepareStatement("SELECT action, data FROM receipts WHERE id = ?")) {
+            select.setString(1, id);
+            try (var rows = select.executeQuery()) {
+                if (!rows.next()) return null;
+                var action = rows.getString(1);
+                var change = TradeConfig.JSON.fromJson(rows.getString(2), Change.class);
+                return new ServiceReceipt(change.player(), action);
+            }
+        }
+    }
+
     void prepare(Pending pending) throws SQLException {
         execute("INSERT INTO pending VALUES (?, ?, ?)", pending.id(), pending.action(),
                 TradeConfig.JSON.toJson(pending.change()));
@@ -215,7 +230,8 @@ final class TradeStore implements AutoCloseable {
 
     void prune(long now) throws SQLException {
         execute("DELETE FROM orders WHERE expires < ?", now - 7 * 24 * 60 * TradeRules.MINUTE);
-        execute("DELETE FROM receipts WHERE at < ?", now - 90 * 24 * 60 * TradeRules.MINUTE);
+        execute("DELETE FROM receipts WHERE at < ? AND action NOT GLOB ?",
+                now - 90 * 24 * 60 * TradeRules.MINUTE, SERVICE_ACTION + "*");
     }
 
     private int execute(String sql, Object... parameters) throws SQLException {

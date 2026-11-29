@@ -10,6 +10,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
+import dev.geduu.towntrade.api.AccountService;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -27,7 +29,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.storage.LevelResource;
 
-final class TradeService {
+final class TradeService implements AccountService {
     private static final long SESSION_LIMIT = 30 * TradeRules.MINUTE;
     private static final long RESULT_HISTORY = 7 * 24 * 60 * TradeRules.MINUTE;
 
@@ -129,6 +131,129 @@ final class TradeService {
             TownTrade.LOGGER.info("Town Trade ready with {} resolved products", products.size());
             tick(true);
         }));
+    }
+
+    boolean belongsTo(MinecraftServer server) {
+        return this.server == server;
+    }
+
+    private boolean accountsReady() {
+        return state != null && !unavailable && !closing;
+    }
+
+    @Override
+    public OptionalLong balance(UUID player) {
+        return accountsReady() ? OptionalLong.of(state.balances.getOrDefault(player.toString(), 0L))
+                : OptionalLong.empty();
+    }
+
+    @Override
+    public CompletableFuture<Result> result(UUID player, UUID operation) {
+        if (!accountsReady()) return CompletableFuture.completedFuture(Result.UNAVAILABLE);
+        if (busy) return CompletableFuture.completedFuture(Result.BUSY);
+        var reply = new CompletableFuture<Result>();
+        background(() -> store.serviceReceipt(operation.toString())).whenComplete((receipt, failure) ->
+                server.execute(() -> {
+                    if (failure != null) {
+                        fail(failure);
+                        reply.complete(Result.UNAVAILABLE);
+                    } else {
+                        reply.complete(receiptResult(receipt, player.toString(), null));
+                    }
+                }));
+        return reply;
+    }
+
+    @Override
+    public CompletableFuture<Result> exchange(ServerPlayer player, UUID operation, long copper,
+                                               List<SlotChange> changes) {
+        if (!accountsReady()) return CompletableFuture.completedFuture(Result.UNAVAILABLE);
+        if (busy) return CompletableFuture.completedFuture(Result.BUSY);
+        if (copper < 0 || copper > TradeRules.MAX_BALANCE || changes.size() > 36) {
+            return CompletableFuture.completedFuture(Result.CONFLICT);
+        }
+        var reply = new CompletableFuture<Result>();
+        String id = operation.toString();
+        String owner = player.getStringUUID();
+        String action = TradeStore.SERVICE_ACTION + copper;
+        var plan = InventoryPlan.checked(player.getInventory(), changes);
+        busy = true;
+        background(() -> store.serviceReceipt(id)).whenComplete((receipt, failure) -> server.execute(() -> {
+            if (closing) return;
+            if (failure != null) {
+                finishExchange(reply, failure, Result.UNAVAILABLE);
+                return;
+            }
+            var previous = receiptResult(receipt, owner, action);
+            long balance = state.balances.getOrDefault(owner, 0L);
+            if (previous != Result.NOT_FOUND) finishExchange(reply, null, previous);
+            else if (balance < copper) finishExchange(reply, null, Result.INSUFFICIENT);
+            else if (plan == null || !exchangeInventoryMatches(player, plan)) {
+                finishExchange(reply, null, Result.INVENTORY_CHANGED);
+            } else {
+                var pending = new TradeStore.Pending(id, action, change(owner, balance - copper));
+                prepareExchange(player, plan, pending, reply);
+            }
+        }));
+        return reply;
+    }
+
+    private static Result receiptResult(TradeStore.ServiceReceipt receipt, String owner, String action) {
+        if (receipt == null) return Result.NOT_FOUND;
+        if (!receipt.player().equals(owner) || !receipt.action().startsWith(TradeStore.SERVICE_ACTION)
+                || (action != null && !receipt.action().equals(action))) return Result.CONFLICT;
+        return Result.APPLIED;
+    }
+
+    private boolean exchangeInventoryMatches(ServerPlayer player, InventoryPlan plan) {
+        return server.getPlayerList().getPlayer(player.getUUID()) == player && player.isAlive()
+                && plan.stillMatches();
+    }
+
+    private void prepareExchange(ServerPlayer player, InventoryPlan plan, TradeStore.Pending pending,
+                                 CompletableFuture<Result> reply) {
+        background(() -> {
+            store.prepare(pending);
+            return null;
+        }).whenComplete((ignored, failure) -> server.execute(() -> {
+            if (closing) return;
+            if (failure != null) {
+                finishExchange(reply, failure, Result.UNAVAILABLE);
+                return;
+            }
+            if (!exchangeInventoryMatches(player, plan)) {
+                background(() -> {
+                    store.discard(pending.id());
+                    return null;
+                }).whenComplete((discarded, discardFailure) -> server.execute(() ->
+                        finishExchange(reply, discardFailure, Result.INVENTORY_CHANGED)));
+                return;
+            }
+            try {
+                saveInventoryChange(player, plan, pending.id());
+            } catch (RuntimeException saveFailure) {
+                finishExchange(reply, saveFailure, Result.UNAVAILABLE);
+                return;
+            }
+            background(() -> {
+                verifyInventorySave(pending);
+                store.commit(pending, System.currentTimeMillis());
+                return null;
+            }).whenComplete((committed, commitFailure) -> server.execute(() -> {
+                if (closing) return;
+                if (commitFailure == null) {
+                    state.apply(pending.change());
+                    refreshSessions(player, null, false);
+                }
+                finishExchange(reply, commitFailure, Result.APPLIED);
+            }));
+        }));
+    }
+
+    private void finishExchange(CompletableFuture<Result> reply, Throwable failure, Result success) {
+        busy = false;
+        if (failure != null) fail(failure);
+        reply.complete(failure == null ? success : Result.UNAVAILABLE);
     }
 
     boolean open(ServerPlayer player, TradeWire.View view, String pool) {
@@ -422,11 +547,7 @@ final class TradeService {
                 return;
             }
             try {
-                deal.inventory().apply();
-                ((PlayerTransactionTag) player).towntrade$setTransaction(pending.id());
-                ((PlayerListAccess) server.getPlayerList()).towntrade$save(player);
-                player.inventoryMenu.broadcastChanges();
-                if (player.containerMenu != player.inventoryMenu) player.containerMenu.broadcastChanges();
+                saveInventoryChange(player, deal.inventory(), pending.id());
                 commit(player, session, pending, true);
             } catch (RuntimeException failureOnServer) {
                 fail(failureOnServer);
@@ -448,9 +569,7 @@ final class TradeService {
 
     private void commit(ServerPlayer player, Session session, TradeStore.Pending pending, boolean verifyPlayer) {
         background(() -> {
-            if (verifyPlayer && !isSaved(pending.change().player(), pending.id())) {
-                throw new IllegalStateException("Player inventory save could not be verified for " + pending.id());
-            }
+            if (verifyPlayer) verifyInventorySave(pending);
             store.commit(pending, System.currentTimeMillis());
             return null;
         }).whenComplete((ignored, failure) -> server.execute(() -> {
@@ -479,6 +598,20 @@ final class TradeService {
             // The buyer identity is present only in the receipt, not in an order sent to clients.
             refreshSessions(player, session, pending.change().stock() != null || pending.change().order() != null);
         }));
+    }
+
+    private void saveInventoryChange(ServerPlayer player, InventoryPlan inventory, String transaction) {
+        inventory.apply();
+        ((PlayerTransactionTag) player).towntrade$setTransaction(transaction);
+        ((PlayerListAccess) server.getPlayerList()).towntrade$save(player);
+        player.inventoryMenu.broadcastChanges();
+        if (player.containerMenu != player.inventoryMenu) player.containerMenu.broadcastChanges();
+    }
+
+    private void verifyInventorySave(TradeStore.Pending pending) throws Exception {
+        if (!isSaved(pending.change().player(), pending.id())) {
+            throw new IllegalStateException("Player inventory save could not be verified for " + pending.id());
+        }
     }
 
     private boolean isSaved(String player, String transaction) throws Exception {

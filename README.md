@@ -78,6 +78,12 @@ The `open` commands require the **Gamemasters** permission, normally operator le
 
 The first server start creates both files. Restart after editing. Prices are per batch in copper units. A product with a buy price and zero stock capacity is available through purchase orders. Seasonal multipliers are whole percentages, with `100` as the base price. Keep product IDs stable to preserve the link to saved stock and orders. On first start after this update, untouched emerald and ancient debris defaults migrate to the new mineral listings. Existing ancient debris orders cannot be picked up once their listing is removed. They were payable at pickup, so the update requires no refund. The shelf expansion also adds missing listings to existing configs once. It keeps entries with custom product IDs or items and skips configured currencies. The three currency item IDs are configurable. Changing the number of denominations or their 1/16/256 exchange rates requires a source change.
 
+## Server-side account integrations
+
+TownTrade 1.1.1 provides a Java API for installed server-side mods. Use `TownTrade.accounts(server)` and `AccountService.balance` to display a player's online balance in copper. `AccountService.exchange` applies a charge and the requested main-inventory changes through the same recoverable transaction. Pass zero copper for an inventory-only delivery. Use a durable operation UUID with `AccountService.result` to reconcile an interrupted response. Successful service receipts are retained for recovery.
+
+See the [maintainer guide](AGENTS.md#installed-service-accounts) for the integration contract.
+
 ## World saves and backups
 
 TownTrade stores its ledger at `<world>/towntrade/economy.sqlite`. When backing up or moving a world, stop the server and copy the ledger together with the world and player data. Keep `config/towntrade/` with the backup to preserve your counter settings.

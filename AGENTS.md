@@ -43,6 +43,15 @@ Fabric Loom separates common and client sources. Keep client-only Minecraft clas
 - Timed state derives from epoch milliseconds. Stock and quota catch up after a pause, and order expiry uses the configured civil time zone. The first landing after an airborne permit revocation is protected once. The player data mixins clear temporary vanilla flight abilities on disk and retain the information needed to handle reconnects. Keep creative and spectator abilities distinct from TownTrade’s temporary abilities.
 - Flight purchases add to unused credit and do not change the existing expiry until activation. Activation consumes the total unused credit and extends a running permit or starts one at the current time. The SQLite migration converts legacy permit window arrays into credit records. An already started window keeps its expiry and future windows become unused credit.
 
+## Installed service accounts
+
+Call `TownTrade.accounts(server)` on the server thread to get the current world's `AccountService`. Use
+`balance` for a preview and `exchange` to debit copper and apply exact validated main-inventory slot changes
+together. A zero-copper exchange delivers items with the same recovery guarantees. The calling mod must
+durably save each operation UUID before an exchange and reconcile ambiguous responses with `result`.
+Service receipts survive normal history pruning. Keep this interface server-only and derive prices and
+inventory changes from trusted server state.
+
 ## Civic Trading Board
 
 - `TradeBoard` validates a same-facing panel rectangle at assembly and installs one controller at its lower-left corner. Other panels are ordinary blocks. Check controller bounds and load state before reading across a chunk boundary.

@@ -26,7 +26,12 @@ import org.slf4j.LoggerFactory;
 
 public final class TownTrade implements ModInitializer {
     static final Logger LOGGER = LoggerFactory.getLogger("Town Trade");
-    private TradeService service;
+    private static TradeService service;
+
+    /** Returns the account service for the running world, when available. Call on the server thread. */
+    public static dev.geduu.towntrade.api.AccountService accounts(MinecraftServer server) {
+        return service != null && service.belongsTo(server) ? service : null;
+    }
 
     @Override
     public void onInitialize() {
