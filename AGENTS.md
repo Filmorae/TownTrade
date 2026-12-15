@@ -52,6 +52,16 @@ durably save each operation UUID before an exchange and reconcile ambiguous resp
 Service receipts survive normal history pruning. Keep this interface server-only and derive prices and
 inventory changes from trusted server state.
 
+## Builder / SuperBuild integration
+
+The `1.1.2+sb.alpha.1.mc26.1.2` build adds the trusted server-side methods `AccountService.buildQuote` and `buildExchange`. Builder owns the NPC and player commands, placement checks, approvals and construction. TownTrade provides retail stock, balances, validated inventory changes and durable receipts.
+
+- `buildQuote` returns a copper price for eligible stocked items, or `-1` when the selection cannot be supplied. It does not reserve stock. `buildExchange` recalculates price and stock at settlement. Quantities must match whole sale batches for purchases. Order-only listings and out-of-stock products are ineligible. Builder applies its own per-project limits before calling this API.
+- A positive net amount debits the account. A negative net amount credits a trusted refund. Derive the net amount, retail price, inventory slot changes and refund quantities from server state. Treat the API as callable only by trusted installed mods. Never pass client-supplied amounts to it.
+- `TradeStore.Change.supplies` contains product IDs and the resulting stock states. Apply those changes in the same SQLite transaction as the balance, inventory journal and service receipt. Refresh stock views after commit. Refund stock is capped by current product capacity. Preserve existing receipt action keys when migrating saved data.
+- Persist the caller's operation UUID and proposed state before initiating the exchange. If the response is uncertain, reconcile with `result` before retrying or refunding. Current stock can change between attempts. Keep the service receipt and the caller's pending state in the same backup.
+- Exercise insufficient stock, changed prices, batch boundaries, competing purchases, and cancellation with unused supplies alongside the ordinary economy tests. Verify an ambiguous result after restarting both mods in an isolated world.
+
 ## Civic Trading Board
 
 - `TradeBoard` validates a same-facing panel rectangle at assembly and installs one controller at its lower-left corner. Other panels are ordinary blocks. Check controller bounds and load state before reading across a chunk boundary.

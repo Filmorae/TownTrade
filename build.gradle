@@ -3,7 +3,7 @@ plugins {
 }
 
 group = 'dev.geduu'
-version = '1.1.1+mc26.1.2'
+version = '1.1.2+sb.alpha.1.mc26.1.2'
 
 repositories {
     mavenCentral()
@@ -53,3 +53,4 @@ tasks.named('test') {
     dependsOn economyRulesTest
     exclude '**/EconomyRulesTest.class'
 }
+

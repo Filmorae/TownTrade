@@ -25,4 +25,8 @@ public interface AccountService {
     CompletableFuture<Result> exchange(ServerPlayer player, UUID operation, long copper, List<SlotChange> changes);
 
     CompletableFuture<Result> result(UUID player, UUID operation);
+
+    // Trusted server callers only. Positive net debits, negative net credits returned escrow.
+    long buildQuote(java.util.Map<String,Integer> items);
+    CompletableFuture<Result> buildExchange(ServerPlayer player, UUID operation, long net, List<SlotChange> changes, java.util.Map<String,Integer> items, long retail, boolean refund);
 }

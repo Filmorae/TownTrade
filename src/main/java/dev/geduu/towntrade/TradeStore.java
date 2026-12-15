@@ -13,7 +13,10 @@ import java.util.Map;
 final class TradeStore implements AutoCloseable {
     record Change(String player, Long balance, String stockKey, TradeRules.Stock stock,
                   String quotaPool, TradeRules.Quota quota, TradeRules.Order order,
-                  FlightPermits.Credit permits, String deletedOrder) {
+                  FlightPermits.Credit permits, String deletedOrder, Map<String,TradeRules.Stock> supplies) {
+        Change(String player, Long balance, String stockKey, TradeRules.Stock stock,String quotaPool, TradeRules.Quota quota,TradeRules.Order order,FlightPermits.Credit permits,String deletedOrder) {
+            this(player,balance,stockKey,stock,quotaPool,quota,order,permits,deletedOrder,null);
+        }
         Change(String player, Long balance, FlightPermits.Credit permits) {
             this(player, balance, null, null, null, null, null, permits, null);
         }
@@ -38,6 +41,7 @@ final class TradeStore implements AutoCloseable {
 
         void apply(Change change) {
             if (change.balance() != null) balances.put(change.player(), change.balance());
+            if(change.supplies()!=null) stocks.putAll(change.supplies());
             if (change.stock() != null) stocks.put(change.stockKey(), change.stock());
             if (change.quota() != null) quotas.put(quotaKey(change.player(), change.quotaPool()), change.quota());
             if (change.permits() != null) permits.put(change.player(), change.permits());
@@ -200,6 +204,8 @@ final class TradeStore implements AutoCloseable {
                 if (change.balance() != null) execute("""
                         INSERT INTO accounts VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET balance = excluded.balance
                         """, change.player(), change.balance());
+                if(change.supplies()!=null) for(var e:change.supplies().entrySet())
+                    execute("INSERT INTO stocks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET count = excluded.count, next = excluded.next",e.getKey(),e.getValue().count(),e.getValue().next());
                 if (change.stock() != null) execute("""
                         INSERT INTO stocks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE
                         SET count = excluded.count, next = excluded.next
@@ -248,3 +254,4 @@ final class TradeStore implements AutoCloseable {
         db.close();
     }
 }
+

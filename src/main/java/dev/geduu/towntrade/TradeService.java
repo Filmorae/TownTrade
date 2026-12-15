@@ -169,13 +169,43 @@ final class TradeService implements AccountService {
                                                List<SlotChange> changes) {
         if (!accountsReady()) return CompletableFuture.completedFuture(Result.UNAVAILABLE);
         if (busy) return CompletableFuture.completedFuture(Result.BUSY);
-        if (copper < 0 || copper > TradeRules.MAX_BALANCE || changes.size() > 36) {
+        if(copper<0)return CompletableFuture.completedFuture(Result.CONFLICT);
+        return buildExchange(player, operation,copper,changes,Map.of(),0,false);
+    }
+
+    @Override public long buildQuote(Map<String,Integer> items) {
+        if(!accountsReady()) return -1;
+        return supply(items,new HashMap<>(),false);
+    }
+
+    private long supply(Map<String,Integer> items,Map<String,TradeRules.Stock> next,boolean refund) {
+        long total=0, now=System.currentTimeMillis();
+        for(var e:items.entrySet()){
+            var entry=stockedItems.get(e.getKey()+"|null");
+            if(entry==null) return -1;
+            var r=entry.rule(); int q=e.getValue();
+            if(!r.stocked()||q<=0||q>2304||(!refund&&q%r.buyBatch()!=0))return -1;
+            var st=stock(r,now);
+            if(!refund&&st.count()<q)return -1;
+            next.put(r.id(),TradeRules.stockAfter(st,refund?q:-q,r.capacity(),r.interval(),now));
+            total+=(long)(q/r.buyBatch())*r.buyPrice();
+        }
+        return total;
+    }
+
+    @Override public CompletableFuture<Result> buildExchange(ServerPlayer player, UUID operation,long copper,List<SlotChange> changes,Map<String,Integer> items,long retail,boolean refund) {
+        if(!accountsReady())return CompletableFuture.completedFuture(Result.UNAVAILABLE);
+        if(busy)return CompletableFuture.completedFuture(Result.BUSY);
+        if ((!refund && (copper<0 || copper<retail)) || (refund && copper>0) || retail<0 || copper < -TradeRules.MAX_BALANCE || copper > TradeRules.MAX_BALANCE || changes.size() > 36) {
             return CompletableFuture.completedFuture(Result.CONFLICT);
         }
         var reply = new CompletableFuture<Result>();
         String id = operation.toString();
         String owner = player.getStringUUID();
-        String action = TradeStore.SERVICE_ACTION + copper;
+        String action = TradeStore.SERVICE_ACTION + copper + (items.isEmpty()?"":new java.util.TreeMap<>(items).toString());
+        var next=new HashMap<String,TradeRules.Stock>();
+        long price=supply(items,next,refund);
+        if(price<0||(!refund&&price!=retail))return CompletableFuture.completedFuture(Result.CONFLICT);
         var plan = InventoryPlan.checked(player.getInventory(), changes);
         busy = true;
         background(() -> store.serviceReceipt(id)).whenComplete((receipt, failure) -> server.execute(() -> {
@@ -187,11 +217,12 @@ final class TradeService implements AccountService {
             var previous = receiptResult(receipt, owner, action);
             long balance = state.balances.getOrDefault(owner, 0L);
             if (previous != Result.NOT_FOUND) finishExchange(reply, null, previous);
+            else if(balance-copper>TradeRules.MAX_BALANCE)finishExchange(reply,null,Result.CONFLICT);
             else if (balance < copper) finishExchange(reply, null, Result.INSUFFICIENT);
             else if (plan == null || !exchangeInventoryMatches(player, plan)) {
                 finishExchange(reply, null, Result.INVENTORY_CHANGED);
             } else {
-                var pending = new TradeStore.Pending(id, action, change(owner, balance - copper));
+                var pending = new TradeStore.Pending(id,action,new TradeStore.Change(owner,balance-copper,null,null,null,null,null,null,null,next));
                 prepareExchange(player, plan, pending, reply);
             }
         }));
@@ -243,7 +274,7 @@ final class TradeService implements AccountService {
                 if (closing) return;
                 if (commitFailure == null) {
                     state.apply(pending.change());
-                    refreshSessions(player, null, false);
+                    nextBoardChange=0; refreshSessions(player,null,true);
                 }
                 finishExchange(reply, commitFailure, Result.APPLIED);
             }));
@@ -945,3 +976,4 @@ final class TradeService implements AccountService {
         return Component.translatable("towntrade.result." + key);
     }
 }
+
